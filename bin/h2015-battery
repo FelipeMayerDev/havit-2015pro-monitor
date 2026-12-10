@@ -7,6 +7,8 @@ Prints JSON: {"percent": int, "charging": bool} or {"error": "..."}.
 """
 import fcntl, glob, hashlib, json, os, secrets, select, string, subprocess, sys, termios, tty
 
+# Fixed passphrase from the vendor app (same for every user, stored in plain text there).
+# Used only for the read-only battery handshake; see "Provenance and legal notes" in README.
 PASSWORD = b"beibinghe&huajuxin&jemho"
 IDS = {("3206", "0861"), ("3206", "0871"), ("3206", "0881"),
        ("373b", "11ca"), ("373b", "11cb"), ("373b", "1203"), ("373b", "1204")}

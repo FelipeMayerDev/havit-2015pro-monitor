@@ -1,5 +1,10 @@
-"""High-bit pixel sprite from the H2015 studio photo: 96px wide, ~40-colour palette,
-neutralised blacks, tinted outline and a top-left rim light. Writes sprite + dark side layer."""
+"""High-bit pixel sprite from a studio photo of the H2015 Pro: 96px wide, ~40-colour palette,
+neutralised blacks, tinted outline and a top-left rim light. Writes sprite + dark side layer.
+
+Usage: python3 make-sprite.py <photo> <outdir> <width>
+The crop box and colour thresholds are tuned for the original HAVIT product photo
+(headset on a stand, pink backdrop); adjust them for other photos.
+"""
 import sys, colorsys
 from PIL import Image, ImageFilter
 src, outdir, W = sys.argv[1], sys.argv[2], int(sys.argv[3])

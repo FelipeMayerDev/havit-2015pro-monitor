@@ -116,12 +116,51 @@ omarchy plugin remove io.github.felipemayerdev.havit-2015pro-monitor
 sudo rm /etc/udev/rules.d/70-h2015.rules && sudo udevadm control --reload
 ```
 
-## Notes
+## Provenance and legal notes
 
-- The pixel-art sprite in `assets/` was generated from a product photo with
-  `tools/make-sprite.py`.
-- Not affiliated with or endorsed by HAVIT. Product names belong to their
-  owners.
+This is an independent project. It is not affiliated with, endorsed by or
+supported by HAVIT or Beibinghe Technology. "HAVIT" and "H2015 Pro" are
+trademarks of their owners and are used here only to say which hardware this
+works with.
+
+### The handshake key
+
+`bin/h2015-battery` contains the AES passphrase the dongle expects
+(`PASSWORD`). It was taken from the vendor's freely distributed Windows app
+(`BBHearphone`), where it is stored in plain text and is the same for every
+user. It is not a per-device or per-user secret. The dongle simply won't
+answer battery queries without it.
+
+It is included only for interoperability: so the headset you own can report
+its battery on Linux, where no official software exists. The script uses it for
+the read-only battery handshake the vendor app performs, and for nothing else.
+
+### The sprite
+
+The pixel-art headset in `assets/` (`headset-pixel.png` and its dark depth
+layer `headset-pixel-side.png`) is a derivative work, made from a HAVIT product
+photo of the H2015 Pro. To make it, `tools/make-sprite.py`:
+
+1. Cuts the headset out of the studio backdrop.
+2. Neutralises the colour cast.
+3. Downsamples it to 98×136 px with a reduced ~40-colour palette.
+4. Fills holes and cleans the edges.
+5. Adds a tinted outline and a rim light.
+6. Scales it up with nearest-neighbour.
+
+The source photo itself is not included in this repository.
+
+If you are the rights holder and want the sprite changed or removed, please
+open an issue and it will be replaced.
+
+To regenerate the sprite from a photo of your own:
+
+```sh
+python3 tools/make-sprite.py photo.png assets 96
+```
+
+The crop box and colour thresholds at the top of the script are tuned for the
+original photo, so adjust them for yours.
 
 ## License
 
