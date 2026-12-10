@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Battery of the Havit H2015 Pro (and other Beibinghe dongles) over the dongle's USB CDC port.
+
+Protocol from the vendor app (BBHearphone): 64-byte packets [len][mainCmd=0][subCmd][params...].
+Handshake: 1 ExchangeInfo(AES(random32)) -> 2 AuthResult -> 3 BatteryInfo.
+Prints JSON: {"percent": int, "charging": bool} or {"error": "..."}.
+"""
+import fcntl, glob, hashlib, json, os, secrets, select, string, subprocess, sys, termios, tty
+
+PASSWORD = b"beibinghe&huajuxin&jemho"
+IDS = {("3206", "0861"), ("3206", "0871"), ("3206", "0881"),
+       ("373b", "11ca"), ("373b", "11cb"), ("373b", "1203"), ("373b", "1204")}
+
+
+def aes(data, decrypt=False):
+    key = hashlib.sha256(PASSWORD).digest()
+    args = ["openssl", "enc", "-aes-256-cbc", "-nopad", "-K", key.hex(), "-iv", key[:16].hex()]
+    return subprocess.run(args + (["-d"] if decrypt else []), input=data, capture_output=True, check=True).stdout
+
+
+def find_port():
+    for tty_dev in sorted(glob.glob("/sys/class/tty/ttyACM*")):
+        usb = os.path.realpath(tty_dev + "/device/..")
+        try:
+            ids = tuple(open(f"{usb}/{f}").read().strip().lower() for f in ("idVendor", "idProduct"))
+        except OSError:
+            continue
+        if ids in IDS:
+            return "/dev/" + os.path.basename(tty_dev)
+
+
+def send(fd, sub, data=b""):
+    payload = bytes([sub]) + data
+    os.write(fd, (bytes([len(payload) + 1, 0]) + payload).ljust(64, b"\0"))
+
+
+def recv(fd, timeout=2.0):
+    buf = b""
+    while len(buf) < 64:
+        if not select.select([fd], [], [], timeout)[0]:
+            raise TimeoutError("no answer from dongle")
+        buf += os.read(fd, 64 - len(buf))
+    length, main, sub = buf[0], buf[1], buf[2]
+    return main, sub, buf[3:3 + length - 2]
+
+
+def battery(port):
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # one handshake at a time (a bar per monitor)
+        tty.setraw(fd)
+        termios.tcflush(fd, termios.TCIOFLUSH)
+        token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32)).encode()
+        send(fd, 1, aes(token))
+        for _ in range(20):  # skip unrelated packets (EQ, mic, etc.)
+            main, sub, params = recv(fd)
+            if main != 0:
+                continue
+            if sub == 1:
+                send(fd, 2, b"\0\0")       # AuthResult
+            elif sub == 2:
+                send(fd, 3, b"\0")         # BatteryInfo
+            elif sub & 0x7F == 3:
+                err, info = params[0], params[1]
+                if err:
+                    return {"error": f"device error {err}"}
+                return {"percent": info & 0x7F, "charging": bool(info & 0x80)}
+        return {"error": "no battery reply"}
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    port = find_port()
+    try:
+        out = battery(port) if port else {"error": "dongle not found"}
+    except (OSError, TimeoutError, subprocess.CalledProcessError) as e:
+        out = {"error": str(e)}
+    print(json.dumps(out))
+    sys.exit("error" in out)

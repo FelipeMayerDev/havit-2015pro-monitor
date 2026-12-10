@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.felipemayerdev.havit-2015pro-monitor",
+  "name": "Havit H2015 Pro Monitor",
+  "version": "1.0.0",
+  "author": "Felipe Mayer",
+  "license": "MIT",
+  "description": "Battery and mic mute for the Havit H2015 Pro wireless headset in the Omarchy bar, read straight from the 2.4 GHz dongle.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Havit H2015 Pro",
+    "description": "Headset battery, charging state and microphone mute",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

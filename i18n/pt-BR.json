@@ -1,0 +1,13 @@
+{
+  "name": "H2015 Pro",
+  "charging": "Carregando",
+  "connected": "Conectado",
+  "offline": "Fone desligado",
+  "battery": "Bateria",
+  "mic": "Microfone",
+  "micOn": "Ligado",
+  "micMuted": "Mudo",
+  "tooltip": "Fone %1",
+  "tooltipOffline": "Fone desligado",
+  "noAccess": "Sem permissão na porta do dongle"
+}

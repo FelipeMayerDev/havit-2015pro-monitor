@@ -1,0 +1,13 @@
+{
+  "name": "H2015 Pro",
+  "charging": "Charging",
+  "connected": "Connected",
+  "offline": "Headset off",
+  "battery": "Battery",
+  "mic": "Microphone",
+  "micOn": "On",
+  "micMuted": "Muted",
+  "tooltip": "Headset %1",
+  "tooltipOffline": "Headset off",
+  "noAccess": "No access to the dongle port"
+}
