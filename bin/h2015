@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Talk to the Havit H2015 Pro (and other Beibinghe dongles) over the dongle's USB CDC port.
+
+Protocol from the vendor app (BBHearphone): 64-byte frames [len][mainCmd][subCmd][params...].
+mainCmd: 0 system, 1 speaker, 2 microphone, 3 EQ, 4 effect, 5 surround.
+Handshake (system): 1 ExchangeInfo(AES(random32)) -> 2 AuthResult; then 3 BatteryInfo.
+Only commands the vendor app itself sends are used.
+
+  h2015                 battery as JSON: {"percent": int, "charging": bool}
+  h2015 --state         full decoded state as JSON
+  h2015 --set k=v ...   change settings, then print the state. Keys:
+      mode=off|surround|eq:0-4|effect:0-3   (one sound mode is active at a time)
+      mic.mute=0|1  mic.vol=0-100  monitor=0|1  monitor.vol=0-100  speaker.vol=0-100
+Errors print {"error": "..."} and exit 1.
+"""
+import fcntl, glob, hashlib, json, os, secrets, select, string, subprocess, sys, termios, tty
+
+# Fixed passphrase from the vendor app (same for every user, stored in plain text there).
+# Used only for the vendor handshake; see "Provenance and legal notes" in README.
+PASSWORD = b"beibinghe&huajuxin&jemho"
+IDS = {("3206", "0861"), ("3206", "0871"), ("3206", "0881"),
+       ("373b", "11ca"), ("373b", "11cb"), ("373b", "1203"), ("373b", "1204")}
+
+
+def aes(data, decrypt=False):
+    key = hashlib.sha256(PASSWORD).digest()
+    args = ["openssl", "enc", "-aes-256-cbc", "-nopad", "-K", key.hex(), "-iv", key[:16].hex()]
+    return subprocess.run(args + (["-d"] if decrypt else []), input=data, capture_output=True, check=True).stdout
+
+
+def find_port():
+    for tty_dev in sorted(glob.glob("/sys/class/tty/ttyACM*")):
+        usb = os.path.realpath(tty_dev + "/device/..")
+        try:
+            ids = tuple(open(f"{usb}/{f}").read().strip().lower() for f in ("idVendor", "idProduct"))
+        except OSError:
+            continue
+        if ids in IDS:
+            return "/dev/" + os.path.basename(tty_dev)
+
+
+def send(fd, sub, data=b"", main=0):
+    payload = bytes([sub]) + data
+    os.write(fd, (bytes([len(payload) + 1, main]) + payload).ljust(64, b"\0"))
+
+
+def recv(fd, timeout=2.0):
+    buf = b""
+    while len(buf) < 64:
+        if not select.select([fd], [], [], timeout)[0]:
+            raise TimeoutError("no answer from dongle")
+        buf += os.read(fd, 64 - len(buf))
+    length, main, sub = buf[0], buf[1], buf[2]
+    return main, sub, buf[3:3 + length - 2]
+
+
+def wait(fd, main, sub):
+    """Read frames until one for (main, sub & 0x7F); unrelated frames are skipped."""
+    for _ in range(30):
+        m, s, params = recv(fd)
+        if m == main and s & 0x7F == sub:
+            return params
+    raise TimeoutError(f"no reply for {main}/{sub}")
+
+
+def session(port):
+    """Open the port and run the vendor handshake; returns an authorised fd."""
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # one handshake at a time (a bar per monitor)
+    tty.setraw(fd)
+    termios.tcflush(fd, termios.TCIOFLUSH)
+    token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32)).encode()
+    send(fd, 1, aes(token))         # ExchangeInfo
+    wait(fd, 0, 1)
+    send(fd, 2, b"\0\0")            # AuthResult
+    wait(fd, 0, 2)
+    return fd
+
+
+def battery(fd):
+    send(fd, 3, b"\0")              # BatteryInfo
+    err, info = wait(fd, 0, 3)[:2]
+    if err:
+        return {"error": f"device error {err}"}
+    return {"percent": info & 0x7F, "charging": bool(info & 0x80)}
+
+
+SPEAKER, MIC, EQ, EFFECT, SURROUND = 1, 2, 3, 4, 5
+SET_ALL, EQ_SET_ID = 0x20, 0x21
+EQ_PRESETS = ["classical", "jazz", "rock", "folk", "pop"]       # id 5 is the custom curve
+EFFECTS = ["outdoor", "living-room", "theater", "game"]
+
+
+def get(fd, main):
+    """Read-only "get all", exactly as the vendor app sends it on connect."""
+    send(fd, 0, b"\1\0", main=main)
+    return wait(fd, main, 0)
+
+
+def setting(fd, main, sub, data):
+    send(fd, sub, bytes(data), main=main)
+    wait(fd, main, sub)                 # ack
+
+
+def state(fd):
+    out = battery(fd)
+    spk, mic, eq, fx, sur = (get(fd, m) for m in (SPEAKER, MIC, EQ, EFFECT, SURROUND))
+    out["speaker"] = {"mute": bool(spk[0]), "vol": spk[1], "left": spk[2], "right": spk[3]}
+    out["mic"] = {"mute": bool(mic[0]), "vol": mic[1], "monitor": bool(mic[2]), "monitorVol": mic[3]}
+    if eq[0]:
+        out["mode"] = f"eq:{eq[1]}" if eq[1] < 5 else "eq:custom"
+    elif fx[0]:
+        out["mode"] = f"effect:{fx[1]}"
+    else:
+        out["mode"] = "surround" if sur[0] and sur[1] else "off"
+    return out
+
+
+def number(v):
+    n = int(v)
+    if not 0 <= n <= 100:
+        raise ValueError(f"{v} is outside 0-100")
+    return n
+
+
+def apply(fd, changes):
+    mic = spk = None
+    for key, value in changes:
+        if key == "mode":
+            kind, _, idx = value.partition(":")
+            if value in ("off", "surround"):
+                setting(fd, SURROUND, SET_ALL, [1 if value == "surround" else 0, 0])
+            elif kind == "eq" and idx.isdigit() and int(idx) < len(EQ_PRESETS):
+                setting(fd, EQ, EQ_SET_ID, [int(idx)])
+            elif kind == "effect" and idx.isdigit() and int(idx) < len(EFFECTS):
+                setting(fd, EFFECT, SET_ALL, [int(idx)])
+            else:
+                raise ValueError(f"unknown mode {value}")
+        elif key in ("mic.mute", "mic.vol", "monitor", "monitor.vol"):
+            mic = mic or list(get(fd, MIC)[:4])
+            i = ("mic.mute", "mic.vol", "monitor", "monitor.vol").index(key)
+            mic[i] = (1 if value in ("1", "true", "on") else 0) if i in (0, 2) else number(value)
+        elif key == "speaker.vol":
+            spk = spk or list(get(fd, SPEAKER)[:4])
+            spk[1] = number(value)
+        else:
+            raise ValueError(f"unknown setting {key}")
+    if mic:
+        setting(fd, MIC, SET_ALL, mic)
+    if spk:
+        setting(fd, SPEAKER, SET_ALL, spk)
+
+
+if __name__ == "__main__":
+    port = find_port()
+    try:
+        if not port:
+            out = {"error": "dongle not found"}
+        else:
+            fd = session(port)
+            try:
+                args = sys.argv[1:]
+                if args[:1] == ["--set"]:
+                    apply(fd, [a.split("=", 1) for a in args[1:] if "=" in a])
+                out = state(fd) if args[:1] in (["--state"], ["--set"]) else battery(fd)
+            finally:
+                os.close(fd)
+    except (OSError, TimeoutError, ValueError, subprocess.CalledProcessError) as e:
+        out = {"error": str(e)}
+    print(json.dumps(out))
+    sys.exit("error" in out)

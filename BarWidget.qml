@@ -18,26 +18,152 @@ BarWidget {
   property int percent: -1
   property bool charging: false
   property bool dongle: false
-  property bool micMuted: false
+  property bool pwMuted: false          // PipeWire source mute
   property bool popupOpen: false
+  // Headset settings, read from the dongle along with the battery
+  property bool hasState: false
+  property bool hwMicMute: false
+  property int micVol: 0
+  property bool monitorOn: false
+  property int monitorVol: 0
+  property int speakerVol: 0
+  property string mode: "off"           // off | surround | eq:N | eq:custom | effect:N
+  property var pending: []              // "key=value" changes waiting for the dongle
+  readonly property bool micMuted: pwMuted || hwMicMute
   property bool noAccess: false
 
   readonly property bool online: percent >= 0
   readonly property bool low: online && !charging && percent <= 15
   readonly property color ringColor: low ? Commons.Color.urgent : Commons.Color.accent
-  readonly property string batteryCmd: decodeURIComponent(String(Qt.resolvedUrl("bin/h2015-battery")).replace(/^file:\/\//, ""))
+  readonly property string headsetCmd: decodeURIComponent(String(Qt.resolvedUrl("bin/h2015")).replace(/^file:\/\//, ""))
   // First H2015 capture source; pactl has no glob, so resolve the name each time.
   readonly property string micSource: "$(pactl list short sources | awk '/H2015/ && !/monitor/ {print $2; exit}')"
 
   visible: dongle
   function close() { popupOpen = false }
 
+  // Muting uses the headset's own mute; unmuting clears it and PipeWire's too.
   function toggleMic() {
-    root.bar.run("pactl set-source-mute " + micSource + " toggle")
-    micRefresh.restart()
+    if (micMuted) {
+      if (pwMuted) { root.bar.run("pactl set-source-mute " + micSource + " 0"); micRefresh.restart() }
+      if (hwMicMute) setHeadset("mic.mute", 0)
+    } else if (hasState) {
+      setHeadset("mic.mute", 1)
+    } else {
+      root.bar.run("pactl set-source-mute " + micSource + " 1"); micRefresh.restart()
+    }
+  }
+
+  // Queue a change, show it at once, and send it with the next dongle session.
+  function setHeadset(key, value) {
+    pending = pending.filter(p => p.split("=")[0] !== key).concat([key + "=" + value])
+    if (key === "mic.mute") hwMicMute = !!value
+    else if (key === "mic.vol") micVol = value
+    else if (key === "monitor") monitorOn = !!value
+    else if (key === "monitor.vol") monitorVol = value
+    else if (key === "speaker.vol") speakerVol = value
+    else if (key === "mode") mode = value
+    syncHeadset()
+  }
+
+  function syncHeadset() {
+    if (headsetProc.running) return      // re-run when it finishes
+    headsetProc.command = pending.length ? [headsetCmd, "--set"].concat(pending) : [headsetCmd, "--state"]
+    pending = []
+    headsetProc.running = true
   }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  // ── card building blocks ─────────────────────────────────────────────
+  component SectionLabel: Text {
+    textFormat: Text.PlainText
+    color: Util.alpha(Commons.Color.popups.text, 0.55)
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+    font.letterSpacing: 1.5
+    font.capitalization: Font.AllUppercase
+  }
+
+  // A pill that selects a sound mode.
+  component ModeChip: Rectangle {
+    id: chip
+    required property string value
+    required property string label
+    readonly property bool selected: root.mode === value
+    implicitWidth: chipText.implicitWidth + Style.space(20)
+    implicitHeight: chipText.implicitHeight + Style.space(10)
+    radius: Style.cornerRadius > 0 ? height / 2 : 0
+    color: selected ? root.ringColor
+         : chipMouse.containsMouse ? Util.alpha(Commons.Color.popups.text, 0.12)
+         : Util.alpha(Commons.Color.popups.text, 0.06)
+    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+    Text {
+      id: chipText
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: chip.label
+      color: chip.selected ? Commons.Color.popups.background : Commons.Color.popups.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+    }
+    MouseArea {
+      id: chipMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: if (!chip.selected) root.setHeadset("mode", chip.value)
+    }
+  }
+
+  // Icon, label, value and a 0-100 slider that writes on release.
+  component LevelRow: ColumnLayout {
+    id: level
+    required property string icon
+    required property string label
+    required property string key
+    required property int value
+    property bool enabled: true
+    spacing: Style.space(4)
+    opacity: enabled ? 1 : 0.4
+    RowLayout {
+      Layout.fillWidth: true
+      spacing: Style.space(8)
+      Text {
+        textFormat: Text.PlainText
+        text: level.icon
+        color: Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.title
+      }
+      Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        text: level.label
+        color: Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+      }
+      Text {
+        textFormat: Text.PlainText
+        text: Commons.I18n.formatNumber(Math.round(slider.liveValue))
+        color: Util.alpha(Commons.Color.popups.text, 0.55)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+    PanelSlider {
+      id: slider
+      Layout.fillWidth: true
+      implicitHeight: Style.space(20)
+      enabled: level.enabled
+      minimum: 0; maximum: 100; step: 1; integer: true
+      value: level.value
+      fillColor: root.ringColor
+      knobColor: Commons.Color.popups.text
+      onReleased: v => root.setHeadset(level.key, Math.round(v))
+    }
+  }
 
   // omarchy-shell havit-h2015 toggle | open | close | toggleMic  (bindable to keys)
   ShellIpc {
@@ -50,8 +176,8 @@ BarWidget {
 
   // ── data ──────────────────────────────────────────────────────────────
   Process {
-    id: batteryProc
-    command: [root.batteryCmd]
+    id: headsetProc
+    onRunningChanged: if (!running && root.pending.length) root.syncHeadset()
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -62,6 +188,14 @@ BarWidget {
         const ok = typeof r.percent === "number" && r.percent >= 0 && r.percent <= 100
         root.percent = ok ? Math.round(r.percent) : -1
         root.charging = ok && r.charging === true
+        root.hasState = ok && !!r.mic && !!r.speaker
+        if (!root.hasState || root.pending.length) return   // newer local changes win
+        root.hwMicMute = r.mic.mute === true
+        root.micVol = Math.max(0, Math.min(100, r.mic.vol | 0))
+        root.monitorOn = r.mic.monitor === true
+        root.monitorVol = Math.max(0, Math.min(100, r.mic.monitorVol | 0))
+        root.speakerVol = Math.max(0, Math.min(100, r.speaker.vol | 0))
+        root.mode = /^(off|surround|eq:[0-4]|eq:custom|effect:[0-3])$/.test(r.mode) ? r.mode : "off"
       }
     }
   }
@@ -72,7 +206,7 @@ BarWidget {
     running: true
     repeat: true
     triggeredOnStart: true
-    onTriggered: if (!batteryProc.running) batteryProc.running = true
+    onTriggered: root.syncHeadset()
   }
 
   Process {
@@ -80,7 +214,7 @@ BarWidget {
     command: ["sh", "-c", "pactl get-source-mute " + root.micSource]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.micMuted = /yes/i.test(text)
+      onStreamFinished: root.pwMuted = /yes/i.test(text)
     }
   }
 
@@ -124,7 +258,7 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(300))
+    contentWidth: popup.fittedContentWidth(root.hasState ? Style.space(624) : Style.space(300))
     contentHeight: popup.fittedContentHeight(card.implicitHeight)
 
     // Blurred particles rising from the card's bottom edge, in the battery's colour.
@@ -183,9 +317,16 @@ BarWidget {
       }
     }
 
-    ColumnLayout {
+    // Two columns: the battery on the left, the headset's controls on the right.
+    RowLayout {
       id: card
       width: parent.width
+      spacing: Style.space(24)
+
+      ColumnLayout {
+      Layout.preferredWidth: Style.space(300)
+      Layout.maximumWidth: Style.space(300)
+      Layout.alignment: Qt.AlignTop
       spacing: Style.space(14)
 
       // Header
@@ -440,6 +581,60 @@ BarWidget {
         }
       }
 
+      }
+
+      ColumnLayout {
+      visible: root.hasState
+      Layout.preferredWidth: Style.space(300)
+      Layout.maximumWidth: Style.space(300)
+      Layout.alignment: Qt.AlignTop
+      spacing: Style.space(14)
+
+      // Sound mode: one of off / 7.1 / an EQ preset / an effect, as the headset allows
+      ColumnLayout {
+        Layout.fillWidth: true
+        visible: root.hasState
+        spacing: Style.space(8)
+        SectionLabel { text: strings.t("sound") }
+        Flow {
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+          ModeChip { value: "off"; label: strings.t("mode.off") }
+          ModeChip { value: "surround"; label: strings.t("mode.surround") }
+        }
+        SectionLabel { text: strings.t("equalizer"); Layout.topMargin: Style.space(2) }
+        Flow {
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+          Repeater {
+            model: ["classical", "jazz", "rock", "folk", "pop"]
+            ModeChip { required property string modelData; required property int index
+                       value: "eq:" + index; label: strings.t("eq." + modelData) }
+          }
+          ModeChip { visible: root.mode === "eq:custom"; value: "eq:custom"; label: strings.t("eq.custom") }
+        }
+        SectionLabel { text: strings.t("effects"); Layout.topMargin: Style.space(2) }
+        Flow {
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+          Repeater {
+            model: ["outdoor", "living-room", "theater", "game"]
+            ModeChip { required property string modelData; required property int index
+                       value: "effect:" + index; label: strings.t("effect." + modelData) }
+          }
+        }
+      }
+
+      // Levels
+      ColumnLayout {
+        Layout.fillWidth: true
+        visible: root.hasState
+        spacing: Style.space(10)
+        SectionLabel { text: strings.t("levels") }
+        LevelRow { Layout.fillWidth: true; icon: "\u{F02CE}"; label: strings.t("headsetVol"); key: "speaker.vol"; value: root.speakerVol }
+        LevelRow { Layout.fillWidth: true; icon: "\u{F036C}"; label: strings.t("micVol"); key: "mic.vol"; value: root.micVol }
+      }
+
       // Mic row
       Rectangle {
         Layout.fillWidth: true
@@ -484,6 +679,62 @@ BarWidget {
             onToggled: root.toggleMic()
           }
         }
+      }
+
+      // Mic monitoring (sidetone): hear your own voice in the headset
+      Rectangle {
+        Layout.fillWidth: true
+        visible: root.hasState
+        implicitHeight: monitorCol.implicitHeight + Style.space(20)
+        radius: Style.cornerRadius > 0 ? Style.space(10) : 0
+        color: Qt.tint(Commons.Color.popups.background, Util.alpha(Commons.Color.popups.text, 0.05))
+        ColumnLayout {
+          id: monitorCol
+          anchors.fill: parent
+          anchors.margins: Style.space(10)
+          anchors.leftMargin: Style.space(12)
+          anchors.rightMargin: Style.space(6)
+          spacing: Style.space(6)
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(10)
+            Text {
+              textFormat: Text.PlainText
+              text: "\u{F07C5}"
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.heading
+            }
+            Column {
+              Layout.fillWidth: true
+              Text {
+                textFormat: Text.PlainText
+                text: strings.t("monitor")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+              }
+              Text {
+                textFormat: Text.PlainText
+                text: strings.t("monitorHint")
+                color: Util.alpha(Commons.Color.popups.text, 0.55)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+            }
+            ToggleSwitch {
+              checked: root.monitorOn
+              onToggled: root.setHeadset("monitor", root.monitorOn ? 0 : 1)
+            }
+          }
+          LevelRow {
+            Layout.fillWidth: true
+            Layout.rightMargin: Style.space(6)
+            enabled: root.monitorOn
+            icon: "\u{F057E}"; label: strings.t("monitorVol"); key: "monitor.vol"; value: root.monitorVol
+          }
+        }
+      }
       }
     }
   }

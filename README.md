@@ -1,7 +1,8 @@
 # Havit H2015 Pro Monitor
 
-Battery, charging state and microphone mute for the **Havit H2015 Pro** wireless
-headset, right in the Omarchy bar, read straight from its 2.4 GHz USB dongle.
+Battery, sound modes, volumes and microphone controls for the **Havit H2015 Pro**
+wireless headset, right in the Omarchy bar. Everything is read from and written
+to the headset itself, through its 2.4 GHz USB dongle.
 
 ![Card](screenshots/card.gif)
 
@@ -17,13 +18,27 @@ dongle is unplugged.
 - **Left click** opens the card.
 - **Right click** mutes or unmutes the headset microphone.
 
-**In the card**:
+**In the card**, the left column shows the battery:
 - A spinning high-bit pixel-art headset inside a battery ring.
 - A liquid wave whose level is the battery. It rolls slowly in normal use,
   churns with rising bubbles while charging, and sloshes in the alert colour
   when the battery is low.
 - Blurred embers rising from the bottom edge in the same colour.
-- A microphone switch.
+
+The right column has the headset's own settings, the same ones the vendor's
+Windows app offers:
+- **Sound mode**:
+  - Off
+  - 7.1 virtual surround
+  - an EQ preset: Classical, Jazz, Rock, Folk, Pop
+  - an effect: Outdoor, Living room, Theater, Game
+
+  The headset runs one of these at a time.
+- **Headset volume** and **mic volume**, set in the headset itself.
+- **Microphone** mute. Muting uses the headset's own mute. Unmuting clears it
+  and the PipeWire mute too.
+- **Mic monitoring** (sidetone), to hear your own voice in the headset, with
+  its own volume.
 
 Everything follows the current Omarchy theme and the animation setting. The
 text is in English and Brazilian Portuguese.
@@ -80,12 +95,27 @@ For example, in `~/.config/hypr/bindings.conf`:
 bind = SUPER ALT, M, exec, omarchy-shell havit-h2015 toggleMic
 ```
 
-## Reading the battery from a terminal
+## Command line
+
+The widget is a front end for `bin/h2015`, which you can also use on its own:
 
 ```sh
-~/.config/omarchy/plugins/io.github.felipemayerdev.havit-2015pro-monitor/bin/h2015-battery
-# {"percent": 30, "charging": false}
+H=~/.config/omarchy/plugins/io.github.felipemayerdev.havit-2015pro-monitor/bin/h2015
+
+$H                       # {"percent": 30, "charging": false}
+$H --state               # battery, speaker, mic and sound mode as JSON
+$H --set mode=surround   # off | surround | eq:0-4 | effect:0-3
+$H --set mic.mute=1 monitor=0 speaker.vol=70
 ```
+
+| Setting | Values |
+|---|---|
+| `mode` | `off`, `surround`, `eq:0`–`eq:4` (Classical, Jazz, Rock, Folk, Pop), `effect:0`–`effect:3` (Outdoor, Living room, Theater, Game) |
+| `mic.mute`, `monitor` | `0` or `1` |
+| `mic.vol`, `monitor.vol`, `speaker.vol` | `0`–`100` |
+
+`--set` prints the state after the change. On any failure it prints
+`{"error": "..."}` and exits with 1.
 
 ## How it works
 
@@ -102,9 +132,24 @@ handshake:
 3. **BatteryInfo**: the dongle replies with one byte. Bits 0–6 are the
    percentage and bit 7 is set while charging.
 
-`bin/h2015-battery` sends exactly that sequence and nothing else. Writing
-unknown commands to these dongles can change their settings or firmware, so it
-never does.
+After the handshake, each `mainCmd` is a group with a "get all" (`sub 0`,
+params `01 00`) and a "set all" (`sub 0x20`):
+
+| mainCmd | Group | State bytes |
+|---|---|---|
+| 1 | Speaker | mute, volume, left, right |
+| 2 | Microphone | mute, volume, monitoring on, monitoring volume |
+| 3 | EQ | active, preset (0–4, 5 = custom), 10 custom bands. Presets are set with `sub 0x21` |
+| 4 | Effect | active, effect (0–3) |
+| 5 | Surround | active, 7.1 on, reserved |
+
+EQ, effect and surround are mutually exclusive. Setting one makes it the active
+one. "Off" is surround active with 7.1 disabled. The headset acknowledges every
+set with a single `00`.
+
+`bin/h2015` only sends commands the vendor app itself sends, with the same
+formats. Writing unknown commands to these dongles can change their settings or
+firmware, so it never does.
 
 The mic mute uses PipeWire (`pactl set-source-mute`). It follows mutes made
 from anywhere else live, through `pactl subscribe`.
@@ -125,7 +170,7 @@ works with.
 
 ### The handshake key
 
-`bin/h2015-battery` contains the AES passphrase the dongle expects
+`bin/h2015` contains the AES passphrase the dongle expects
 (`PASSWORD`). It was taken from the vendor's freely distributed Windows app
 (`BBHearphone`), where it is stored in plain text and is the same for every
 user. It is not a per-device or per-user secret. The dongle simply won't
@@ -133,7 +178,7 @@ answer battery queries without it.
 
 It is included only for interoperability: so the headset you own can report
 its battery on Linux, where no official software exists. The script uses it for
-the read-only battery handshake the vendor app performs, and for nothing else.
+the same handshake the vendor app performs, and for nothing else.
 
 ### The sprite
 
