@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.felipemayerdev.havit-2015pro-monitor",
   "name": "Havit H2015 Pro Monitor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Felipe Mayer",
   "license": "MIT",
   "description": "Battery, sound modes (7.1 surround, EQ presets, effects), volumes, mic mute and mic monitoring for the Havit H2015 Pro wireless headset in the Omarchy bar, read from and written to its 2.4 GHz dongle.",

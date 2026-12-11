@@ -12,8 +12,11 @@ to the headset itself, through its 2.4 GHz USB dongle.
 
 **In the bar**: a headset icon and the battery level. It turns into a bolt
 while charging. A crossed-out mic appears while the microphone is muted. The
-widget uses the alert colour at 15% or below, and it hides itself when the
-dongle is unplugged.
+widget hides itself when the dongle is unplugged.
+
+**Low battery** starts at 20%. The bar icon, the ring, the wave and the embers
+turn red and pulse. The red takes its hue from the theme's alert colour: it is
+light red at 20% and darkens towards a deep red as the battery runs out.
 
 - **Left click** opens the card.
 - **Right click** mutes or unmutes the headset microphone.
@@ -21,7 +24,7 @@ dongle is unplugged.
 **In the card**, the left column shows the battery:
 - A spinning high-bit pixel-art headset inside a battery ring.
 - A liquid wave whose level is the battery. It rolls slowly in normal use,
-  churns with rising bubbles while charging, and sloshes in the alert colour
+  churns with rising bubbles while charging, and sloshes in a pulsing red
   when the battery is low.
 - Blurred embers rising from the bottom edge in the same colour.
 

@@ -33,8 +33,23 @@ BarWidget {
   property bool noAccess: false
 
   readonly property bool online: percent >= 0
-  readonly property bool low: online && !charging && percent <= 15
-  readonly property color ringColor: low ? Commons.Color.urgent : Commons.Color.accent
+  readonly property int lowAt: 20
+  readonly property bool low: online && !charging && percent <= lowAt
+  // Low battery: the theme's alert red, light at 20% darkening towards 0%, pulsing.
+  readonly property real drain: low ? 1 - percent / lowAt : 0
+  // Hue from the theme; lightness set here so light and dark alert colours both read as red.
+  readonly property color lowRed: Qt.hsla(Commons.Color.urgent.hslHue, Math.max(0.65, Commons.Color.urgent.hslSaturation),
+                                          0.62 - 0.34 * drain, 1)
+  property real pulse: 0
+  SequentialAnimation on pulse {
+    running: root.low && Style.duration(1) > 0
+    loops: Animation.Infinite
+    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+    NumberAnimation { to: 0; duration: 900; easing.type: Easing.InOutSine }
+    onRunningChanged: if (!running) root.pulse = 0
+  }
+  readonly property color ringColor: low ? Qt.hsla(lowRed.hslHue, lowRed.hslSaturation, lowRed.hslLightness + 0.14 * pulse, 1)
+                                          : Commons.Color.accent
   readonly property string headsetCmd: decodeURIComponent(String(Qt.resolvedUrl("bin/h2015")).replace(/^file:\/\//, ""))
   // First H2015 capture source; pactl has no glob, so resolve the name each time.
   readonly property string micSource: "$(pactl list short sources | awk '/H2015/ && !/monitor/ {print $2; exit}')"
@@ -97,7 +112,7 @@ BarWidget {
     color: selected ? root.ringColor
          : chipMouse.containsMouse ? Util.alpha(Commons.Color.popups.text, 0.12)
          : Util.alpha(Commons.Color.popups.text, 0.06)
-    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+    Behavior on color { enabled: !root.low; ColorAnimation { duration: Style.duration(140) } }  // the pulse retargets every frame
     Text {
       id: chipText
       anchors.centerIn: parent
@@ -240,6 +255,7 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     active: root.low || root.micMuted
+    activeColor: root.low ? root.ringColor : (root.bar ? root.bar.urgent : Commons.Color.urgent)
     text: (root.micMuted ? "\u{F036D} " : "")
           + (root.charging ? "\u{F0241}" : "\u{F02CE}")
           + (root.online ? " " + Commons.I18n.formatNumber(root.percent) + "%" : "")
@@ -354,7 +370,7 @@ BarWidget {
         }
         Rectangle {
           implicitWidth: Style.space(8); implicitHeight: implicitWidth; radius: width / 2
-          color: root.online ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.3)
+          color: root.online ? root.ringColor : Util.alpha(Commons.Color.popups.text, 0.3)
         }
       }
 
