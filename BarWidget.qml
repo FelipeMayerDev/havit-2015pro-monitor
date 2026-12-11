@@ -215,14 +215,30 @@ BarWidget {
     }
   }
 
-  // ponytail: polls the dongle (one handshake per read); charging refreshes faster.
+  // ponytail: polls the dongle (one handshake per read). Faster while charging or
+  // open, and while the dongle is in but the headset is off, so switching it on shows up.
   Timer {
-    interval: root.charging || root.popupOpen ? 15000 : 60000
+    id: pollTimer
+    interval: root.dongle && !root.online ? 10000 : root.charging || root.popupOpen ? 15000 : 60000
     running: true
     repeat: true
     triggeredOnStart: true
     onTriggered: root.syncHeadset()
   }
+
+  // Plugging or pulling the dongle is a USB serial event: read it at once rather than
+  // at the next poll. The short wait lets udev finish (port permissions) first.
+  Process {
+    id: usbWatch
+    running: true
+    command: ["udevadm", "monitor", "--udev", "--subsystem-match=tty"]
+    stdout: SplitParser {
+      onRead: line => { if (line.indexOf("ttyACM") !== -1) usbSettle.restart() }
+    }
+    onRunningChanged: if (!running) usbRewatch.start()
+  }
+  Timer { id: usbRewatch; interval: 5000; onTriggered: usbWatch.running = true }
+  Timer { id: usbSettle; interval: 1200; onTriggered: { root.syncHeadset(); pollTimer.restart() } }
 
   Process {
     id: micProc
